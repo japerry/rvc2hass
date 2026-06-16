@@ -18,6 +18,7 @@ import paho.mqtt.client as mqtt
 
 from .config import (
     BinarySensorEntity,
+    ClimateEntity,
     CoverEntity,
     LightEntity,
     MQTTConfig,
@@ -37,6 +38,41 @@ AVAILABILITY_TOPIC = f"{STATE_PREFIX}/status"
 def slugify(name: str) -> str:
     """Convert a name to a slug suitable for MQTT topics and unique IDs."""
     return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+
+
+def build_climate_config(climate: ClimateEntity, device: dict) -> tuple[str, dict]:
+    """Build the HA MQTT climate discovery (topic, config) for a climate entity.
+
+    Shared by MQTTManager._publish_climate_discovery and the test-only
+    generate_discovery_configs so the two never drift.
+    """
+    slug = slugify(climate.name)
+    inst = climate.instance
+    config: dict[str, Any] = {
+        "name": climate.name,
+        "unique_id": f"rvc_climate_{slug}_{inst}",
+        "object_id": f"rvc_{slug}",
+        "modes": climate.modes,
+        "mode_command_topic": f"{STATE_PREFIX}/climate/{inst}/mode/set",
+        "mode_state_topic": f"{STATE_PREFIX}/climate/{inst}/mode/state",
+        "temperature_command_topic": f"{STATE_PREFIX}/climate/{inst}/temperature/set",
+        "temperature_state_topic": f"{STATE_PREFIX}/climate/{inst}/temperature/state",
+        "current_temperature_topic": f"{STATE_PREFIX}/climate/{inst}/current_temperature/state",
+        "action_topic": f"{STATE_PREFIX}/climate/{inst}/action/state",
+        "min_temp": climate.min_temp,
+        "max_temp": climate.max_temp,
+        "temp_step": climate.temp_step,
+        "temperature_unit": "C",
+        "device": device,
+        "availability_topic": AVAILABILITY_TOPIC,
+        "payload_available": "online",
+        "payload_not_available": "offline",
+    }
+    if climate.has_fan:
+        config["fan_modes"] = climate.fan_modes
+        config["fan_mode_command_topic"] = f"{STATE_PREFIX}/climate/{inst}/fan_mode/set"
+        config["fan_mode_state_topic"] = f"{STATE_PREFIX}/climate/{inst}/fan_mode/state"
+    return f"{DISCOVERY_PREFIX}/climate/rvc_{slug}/config", config
 
 
 class MQTTManager:
@@ -131,10 +167,12 @@ class MQTTManager:
             self._publish_sensor_discovery(sensor, device)
         for bs in self.profile.binary_sensors:
             self._publish_binary_sensor_discovery(bs, device)
+        for climate in self.profile.climates:
+            self._publish_climate_discovery(climate, device)
 
         total = (len(self.profile.lights) + len(self.profile.switches) +
                  len(self.profile.covers) + len(self.profile.sensors) +
-                 len(self.profile.binary_sensors))
+                 len(self.profile.binary_sensors) + len(self.profile.climates))
         log.info("Published %d discovery configs", total)
 
     def _publish_light_discovery(self, light: LightEntity, device: dict):
@@ -247,6 +285,10 @@ class MQTTManager:
         topic = f"{DISCOVERY_PREFIX}/binary_sensor/rvc_{slug}/config"
         self.publish(topic, json.dumps(config), retain=True)
 
+    def _publish_climate_discovery(self, climate: ClimateEntity, device: dict):
+        topic, config = build_climate_config(climate, device)
+        self.publish(topic, json.dumps(config), retain=True)
+
 
 def generate_discovery_configs(profile: Profile) -> list[tuple[str, dict]]:
     """Generate all discovery config topic/payload pairs without publishing.
@@ -357,5 +399,8 @@ def generate_discovery_configs(profile: Profile) -> list[tuple[str, dict]]:
             "payload_not_available": "offline",
         }
         configs.append((f"{DISCOVERY_PREFIX}/binary_sensor/rvc_{slug}/config", config))
+
+    for climate in profile.climates:
+        configs.append(build_climate_config(climate, device))
 
     return configs

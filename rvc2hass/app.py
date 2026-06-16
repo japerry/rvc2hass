@@ -29,6 +29,7 @@ from .entities.cover import (
     build_cover_open_deactivate,
     build_cover_stop,
 )
+from .entities.climate import build_command_from_state
 from .mqtt_client import STATE_PREFIX, MQTTManager, slugify
 from .rvc_decoder import RvcSpec, decode_frame
 
@@ -233,4 +234,92 @@ def _setup_commands(profile, mqtt, can_reader, entity_mgr):
         mqtt.subscribe_command(
             f"{STATE_PREFIX}/cover/{slug}/set",
             make_cover_handler(cover, slug),
+        )
+
+    # Climate (thermostat) commands.
+    # THERMOSTAT_COMMAND_1 is stateful — every command carries the full tuple
+    # (mode + fan + both setpoints), so each handler reads the entity_manager's
+    # last-known per-zone state (seeded from THERMOSTAT_STATUS_1), mutates the
+    # one field that changed, re-sends the whole frame, and publishes optimistic
+    # state back (the thermostat node will also echo an updated STATUS_1).
+    _CLIMATE_ACTION = {
+        "off": "off", "cool": "cooling", "heat": "heating",
+        "auto": "idle", "fan_only": "fan",
+    }
+
+    def _send_climate(cl, state):
+        send_frames(build_command_from_state(cl.instance, state))
+        entity_mgr.set_climate_state(cl.instance, state)
+        inst = cl.instance
+        mqtt.publish(f"{STATE_PREFIX}/climate/{inst}/mode/state", state["mode"])
+        mqtt.publish(f"{STATE_PREFIX}/climate/{inst}/fan_mode/state", state["fan_mode"])
+        mqtt.publish(
+            f"{STATE_PREFIX}/climate/{inst}/action/state",
+            _CLIMATE_ACTION.get(state["mode"], "idle"),
+        )
+        # Single target temp: surface the setpoint matching the active mode.
+        if state["mode"] == "cool":
+            target = state.get("cool_c")
+        elif state["mode"] == "heat":
+            target = state.get("heat_c")
+        else:
+            target = state.get("cool_c") or state.get("heat_c")
+        if target is not None:
+            mqtt.publish(f"{STATE_PREFIX}/climate/{inst}/temperature/state", str(target))
+
+    for climate in profile.climates:
+        inst = climate.instance
+
+        def make_climate_mode_handler(cl):
+            def handler(topic, payload):
+                mode = payload.strip()
+                if mode not in cl.modes:
+                    log.warning("Ignoring unsupported mode %r for %s", mode, cl.name)
+                    return
+                state = entity_mgr.get_climate_state(cl.instance)
+                state["mode"] = mode
+                _send_climate(cl, state)
+            return handler
+
+        def make_climate_temp_handler(cl):
+            def handler(topic, payload):
+                try:
+                    temp = float(payload)
+                except ValueError:
+                    log.warning("Bad temperature payload %r for %s", payload, cl.name)
+                    return
+                temp = max(cl.min_temp, min(cl.max_temp, temp))
+                state = entity_mgr.get_climate_state(cl.instance)
+                # Single target temp: write the setpoint for the active mode.
+                # In heat (or heat-only zones) write heat; otherwise write cool.
+                if state["mode"] == "heat" or cl.modes == ["off", "heat"] \
+                        or (state["mode"] == "off" and "cool" not in cl.modes):
+                    state["heat_c"] = temp
+                else:
+                    state["cool_c"] = temp
+                _send_climate(cl, state)
+            return handler
+
+        def make_climate_fan_handler(cl):
+            def handler(topic, payload):
+                fan = payload.strip()
+                if fan not in cl.fan_modes:
+                    log.warning("Ignoring unsupported fan_mode %r for %s", fan, cl.name)
+                    return
+                state = entity_mgr.get_climate_state(cl.instance)
+                state["fan_mode"] = fan
+                _send_climate(cl, state)
+            return handler
+
+        mqtt.subscribe_command(
+            f"{STATE_PREFIX}/climate/{inst}/mode/set",
+            make_climate_mode_handler(climate),
+        )
+        mqtt.subscribe_command(
+            f"{STATE_PREFIX}/climate/{inst}/temperature/set",
+            make_climate_temp_handler(climate),
+        )
+        mqtt.subscribe_command(
+            f"{STATE_PREFIX}/climate/{inst}/fan_mode/set",
+            make_climate_fan_handler(climate),
         )

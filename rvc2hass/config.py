@@ -91,6 +91,34 @@ class BinarySensorEntity:
     on_value: Any = None
 
 
+def _default_climate_modes() -> list[str]:
+    return ["off", "cool", "heat", "fan_only"]
+
+
+@dataclass
+class ClimateEntity:
+    """A climate (thermostat) entity from the profile.
+
+    Driven over THERMOSTAT_COMMAND_1 (1FEF9); status from THERMOSTAT_STATUS_1
+    (1FFE2) and current temperature from THERMOSTAT_AMBIENT_STATUS (1FF9C).
+    """
+    instance: int
+    name: str
+    # THERMOSTAT_AMBIENT_STATUS instance for current temp (defaults to instance).
+    ambient_instance: int | None = None
+    modes: list[str] = field(default_factory=_default_climate_modes)
+    # has_fan=False (e.g. Aquahot hydronic heat) suppresses the fan control.
+    has_fan: bool = True
+    fan_modes: list[str] = field(default_factory=lambda: ["auto", "on"])
+    min_temp: float = 10.0
+    max_temp: float = 35.0
+    temp_step: float = 0.5
+
+    def __post_init__(self):
+        if self.ambient_instance is None:
+            self.ambient_instance = self.instance
+
+
 @dataclass
 class Profile:
     """Complete RV profile loaded from YAML."""
@@ -102,6 +130,7 @@ class Profile:
     covers: list[CoverEntity] = field(default_factory=list)
     sensors: list[SensorEntity] = field(default_factory=list)
     binary_sensors: list[BinarySensorEntity] = field(default_factory=list)
+    climates: list[ClimateEntity] = field(default_factory=list)
 
 
 def load_profile(path: Path) -> Profile:
@@ -210,6 +239,21 @@ def load_profile(path: Path) -> Profile:
         for bs in raw.get("binary_sensors", [])
     ]
 
+    climates = [
+        ClimateEntity(
+            instance=cl["instance"],
+            name=cl["name"],
+            ambient_instance=cl.get("ambient_instance"),
+            modes=cl.get("modes", _default_climate_modes()),
+            has_fan=cl.get("has_fan", True),
+            fan_modes=cl.get("fan_modes", ["auto", "on"]),
+            min_temp=cl.get("min_temp", 10.0),
+            max_temp=cl.get("max_temp", 35.0),
+            temp_step=cl.get("temp_step", 0.5),
+        )
+        for cl in raw.get("climates", [])
+    ]
+
     return Profile(
         info=info,
         mqtt=mqtt,
@@ -219,6 +263,7 @@ def load_profile(path: Path) -> Profile:
         covers=covers,
         sensors=sensors,
         binary_sensors=binary_sensors,
+        climates=climates,
     )
 
 

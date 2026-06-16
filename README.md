@@ -208,6 +208,30 @@ Supported `value_template` expressions:
 | `field` | no | `null` | Decoded field name to compare |
 | `on_value` | no | `null` | Value that means "on" |
 
+**climates** — Thermostat zones exposed as HA `climate` entities. HA acts as the
+thermostat: mode + a single target temperature (+ optional fan) are sent to the
+coach's thermostat node over `THERMOSTAT_COMMAND_1` (DGN `1FEF9`, a byte-for-byte
+alias of `THERMOSTAT_STATUS_1` `1FFE2`), letting the coach's own logic drive the
+compressors. Status comes back from `THERMOSTAT_STATUS_1` and the current
+temperature from `THERMOSTAT_AMBIENT_STATUS` (`1FF9C`).
+| Field | Required | Default | Description |
+|-------|----------|---------|-------------|
+| `instance` | yes | — | Thermostat zone instance |
+| `name` | yes | — | Display name in HA |
+| `ambient_instance` | no | `instance` | `THERMOSTAT_AMBIENT_STATUS` instance for current temp |
+| `modes` | no | `[off, cool, heat, fan_only]` | HA hvac_modes this zone supports |
+| `has_fan` | no | `true` | Set `false` for fan-less heat (e.g. hydronic) to hide the fan control |
+| `fan_modes` | no | `[auto, on]` | HA fan_modes (only used when `has_fan`) |
+| `min_temp` | no | `10.0` | Min target temperature (°C) |
+| `max_temp` | no | `35.0` | Max target temperature (°C) |
+| `temp_step` | no | `0.5` | Target temperature step (°C) |
+
+Single target temperature: in `cool` mode the cool setpoint is written, in `heat`
+mode the heat setpoint; the unused setpoint is sent as "not applicable". The DGN
+is stateful, so every command re-sends the full tuple (mode + fan + both
+setpoints) — the manager keeps each zone's last-known state, seeded from
+`THERMOSTAT_STATUS_1`.
+
 ## Discovery mode
 
 Scan the CAN bus to see what DGNs and instances are active:
@@ -284,6 +308,17 @@ The service uses `threading.Timer` for the 5-second delay between phases.
 Covers use two DC dimmer instances — one for extend, one for retract. Open sends
 command 1 (on-duration) to the extend instance; close sends it to the retract
 instance; stop sends command 3 (off) to both.
+
+### Climate
+
+Climate zones send `THERMOSTAT_COMMAND_1` (DGN `1FEF9`) to the coach's thermostat
+node, which then drives the compressors/heat itself. Because that DGN is stateful
+(one frame carries mode, fan, and both setpoints), each command re-sends the
+whole tuple: the entity manager keeps each zone's last-known state — seeded from
+the incoming `THERMOSTAT_STATUS_1` — and the command handlers mutate just the
+changed field before sending. A single target temperature is used (cool mode
+writes the cool setpoint, heat mode the heat setpoint). Optimistic state is
+published immediately, and the thermostat node also echoes an updated status.
 
 ### Optimistic state
 

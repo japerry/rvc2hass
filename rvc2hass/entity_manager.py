@@ -11,9 +11,30 @@ import logging
 from typing import Any
 
 from .config import Profile
+from .entities.climate import FAN_TO_HA, MODE_TO_HA
 from .mqtt_client import STATE_PREFIX, slugify
 
 log = logging.getLogger(__name__)
+
+# HA climate hvac_action derived from the operating mode (we don't have direct
+# compressor-running telemetry, so this is mode-based and informational).
+_CLIMATE_ACTION = {
+    "off": "off",
+    "cool": "cooling",
+    "heat": "heating",
+    "auto": "idle",
+    "fan_only": "fan",
+}
+
+
+def _default_climate_state() -> dict:
+    return {
+        "mode": "off",
+        "fan_mode": "auto",
+        "fan_speed_pct": None,
+        "heat_c": None,
+        "cool_c": None,
+    }
 
 
 class EntityManager:
@@ -57,6 +78,29 @@ class EntityManager:
             key = (bs.dgn, bs.instance)
             self._binary_sensors.setdefault(key, []).append(bs)
 
+        # Climate zones by THERMOSTAT instance and by ambient instance.
+        self._climates = {cl.instance: cl for cl in self.profile.climates}
+        self._climates_by_ambient: dict[int, list] = {}
+        for cl in self.profile.climates:
+            self._climates_by_ambient.setdefault(cl.ambient_instance, []).append(cl)
+        # Last-known full per-zone state tuple, seeded from THERMOSTAT_STATUS_1.
+        # Command handlers read this so a single change re-sends the whole frame.
+        self._climate_state: dict[int, dict] = {
+            cl.instance: _default_climate_state() for cl in self.profile.climates
+        }
+
+    def get_climate_state(self, instance: int) -> dict:
+        """Return a copy of the last-known full state tuple for a zone.
+
+        Command handlers read this, mutate the changed field, and re-send the
+        whole THERMOSTAT_COMMAND_1 frame (the DGN is stateful).
+        """
+        return dict(self._climate_state.get(instance, _default_climate_state()))
+
+    def set_climate_state(self, instance: int, state: dict):
+        """Store the full state tuple for a zone (after a command is sent)."""
+        self._climate_state[instance] = dict(state)
+
     def suppress_light(self, instance: int):
         """Suppress incoming CAN status updates for a light during a ramp."""
         self._suppressed_lights.add(instance)
@@ -85,6 +129,12 @@ class EntityManager:
         # Route DC_DIMMER_STATUS_3 to lights, switches, covers, and binary sensors
         if dgn_name == "DC_DIMMER_STATUS_3" and instance is not None:
             self._handle_dimmer_status(instance, decoded)
+
+        # Route thermostat status to climate entities
+        if dgn_name == "THERMOSTAT_STATUS_1" and instance in self._climates:
+            self._handle_thermostat_status(instance, decoded)
+        if dgn_name == "THERMOSTAT_AMBIENT_STATUS" and instance in self._climates_by_ambient:
+            self._handle_thermostat_ambient(instance, decoded)
 
         # Route sensors
         for key in [(dgn_name, instance), (dgn_name, None)]:
@@ -162,6 +212,76 @@ class EntityManager:
             if state != cs["last_state"]:
                 cs["last_state"] = state
                 self.publish(f"{STATE_PREFIX}/cover/{slug}/state", state)
+
+    def _handle_thermostat_status(self, instance: int, decoded: dict):
+        """Handle THERMOSTAT_STATUS_1 → climate mode/target/fan state.
+
+        The decoder leaves the bit-fields as binary strings (e.g. "0001") and
+        the operating-mode value-map lookup misses (PyYAML parses the spec keys
+        as ints), so we parse the bits directly here.
+        """
+        def _bits_to_int(v):
+            if isinstance(v, str):
+                try:
+                    return int(v, 2)
+                except ValueError:
+                    return None
+            if isinstance(v, int):
+                return v
+            return None
+
+        mode_n = _bits_to_int(decoded.get("operating mode"))
+        fan_n = _bits_to_int(decoded.get("fan mode"))
+        ha_mode = MODE_TO_HA.get(mode_n, "off")
+        ha_fan = FAN_TO_HA.get(fan_n, "auto")
+
+        def _temp(v):
+            return v if isinstance(v, (int, float)) else None
+
+        heat_c = _temp(decoded.get("setpoint temp heat"))
+        cool_c = _temp(decoded.get("setpoint temp cool"))
+        fan_speed = decoded.get("fan speed")
+        fan_speed = fan_speed if isinstance(fan_speed, (int, float)) else None
+
+        # Seed/refresh the shared state tuple that command handlers read.
+        self._climate_state[instance] = {
+            "mode": ha_mode,
+            "fan_mode": ha_fan,
+            "fan_speed_pct": fan_speed,
+            "heat_c": heat_c,
+            "cool_c": cool_c,
+        }
+
+        self.publish(f"{STATE_PREFIX}/climate/{instance}/mode/state", ha_mode)
+        self.publish(f"{STATE_PREFIX}/climate/{instance}/fan_mode/state", ha_fan)
+        self.publish(
+            f"{STATE_PREFIX}/climate/{instance}/action/state",
+            _CLIMATE_ACTION.get(ha_mode, "idle"),
+        )
+
+        # Single target temp: report the setpoint matching the active mode.
+        if ha_mode == "cool":
+            target = cool_c
+        elif ha_mode == "heat":
+            target = heat_c
+        else:
+            target = cool_c if cool_c is not None else heat_c
+        if target is not None:
+            self.publish(
+                f"{STATE_PREFIX}/climate/{instance}/temperature/state",
+                str(target),
+            )
+
+    def _handle_thermostat_ambient(self, instance: int, decoded: dict):
+        """Handle THERMOSTAT_AMBIENT_STATUS → current_temperature."""
+        temp = decoded.get("ambient temp")
+        if not isinstance(temp, (int, float)):
+            return
+        for cl in self._climates_by_ambient.get(instance, []):
+            self.publish(
+                f"{STATE_PREFIX}/climate/{cl.instance}/current_temperature/state",
+                str(temp),
+            )
 
     def _handle_sensor(self, sensor, decoded: dict):
         """Publish a sensor state update."""

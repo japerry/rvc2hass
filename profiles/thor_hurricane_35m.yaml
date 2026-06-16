@@ -305,3 +305,20 @@ binary_sensors:
     name: "Bunk Retract Locked"
     field: "lock status"
     on_value: "01"
+
+# Climate (thermostat) zones — HA acts as the thermostat, sending mode + a
+# single target temperature (+ fan) over THERMOSTAT_COMMAND_1 (1FEF9). Status
+# comes back from THERMOSTAT_STATUS_1 (1FFE2); current temp from
+# THERMOSTAT_AMBIENT_STATUS (1FF9C). `instance` is the thermostat zone.
+climates:
+  - instance: 1
+    name: "Front"
+    modes: ["off", "cool", "heat", "fan_only"]
+  - instance: 2
+    name: "Rear"
+    modes: ["off", "cool", "heat", "fan_only"]
+  # A fan-less heat-only zone (e.g. hydronic / Aquahot) — hides the fan control:
+  # - instance: 0
+  #   name: "Basement"
+  #   modes: ["off", "heat"]
+  #   has_fan: false
