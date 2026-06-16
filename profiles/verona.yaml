@@ -192,11 +192,13 @@ sensors:
     name: "Gray Waste Tank"
     unit: "%"
     value_template: "relative_level / resolution * 100"
-  - dgn: TANK_STATUS
-    instance: 3
-    name: "Propane Tank"          # spec instance 3 = lpg; verify physically
-    unit: "%"
-    value_template: "relative_level / resolution * 100"
+  # NOTE: TANK_STATUS instance 3 ("lpg") is a PHANTOM — there is no propane
+  # tank on this coach. The frame (19FFB798: 03 50 64 ...) is broadcast by the
+  # thermostat/HVAC controller (source 0x98), NOT the real tank-sensor module
+  # (0xAF, which sends instances 0/1/2). It's a hardcoded firmware default
+  # (level 0x50 / resolution 0x64 = a constant 80%), not a measurement. The
+  # Victron Cerbo GX makes the same false propane association off this frame.
+  # Do NOT re-add it as a sensor.
 
   # ------------------------------------------------------- Ambient temps
   # THERMOSTAT_AMBIENT_STATUS (1FF9C), field "ambient temp" (already °C).
