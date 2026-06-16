@@ -1,0 +1,11 @@
+profile:
+  name: "Verona (bootstrap)"
+mqtt:
+  broker: "10.12.12.9"
+  port: 1883
+  username: "rvc"
+  password: "${MQTT_PASSWORD}"
+can:
+  interface: "socketcan"
+  channel: "can0"
+  bitrate: 250000

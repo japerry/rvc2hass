@@ -1,0 +1,464 @@
+# RV-C profile for this coach (the "Verona") — rvc2hass
+#
+# CONTROL + read-only coverage. This IS a Firefly DC-dimmer coach: it drives its
+# loads via DC_DIMMER_COMMAND_2 (1FEDB) and broadcasts DC_DIMMER_STATUS_3 (1FEDA)
+# for loads that are currently ON. (An earlier short capture saw zero status
+# frames only because most loads were off; a 120s capture on 2026-06-15 found 8
+# active instances and command frames on the bus, and a write-test of inst 31
+# "Porch Light" confirmed ON/brightness/OFF round-trips end to end.)
+#
+# Control sections (lights/switches/covers) map the 44 FireFly G12 outputs (see
+# g12outputs.md). Generator start/stop are modeled as switches with custom
+# payloads (payload_on: 1) like the bundled Thor profile. Covers use
+# extend/retract instance pairs; rvc2hass deactivates them with off (cmd 3), NOT
+# stop (cmd 21) — stop re-pulses the Firefly motor and trips the hardware
+# interlock (see entities/cover.py). The read-only sensor/binary_sensor coverage
+# below is unchanged.
+#
+# Field names below are the exact keys emitted by rvc2hass/rvc_decoder.py for
+# each DGN (verified against specs/rvc_spec.yaml with alias resolution, and
+# against live candump captures 2026-06-15). A "<field> definition" key is the
+# decoder's human-readable text for any parameter that has a spec values-map.
+#
+# IMPORTANT: every entity `name` must be globally unique. The discovery topic
+# and HA object_id are derived from the slugified name WITHOUT the instance
+# suffix, so two entities sharing a name collide into one. Names here are unique.
+#
+# NOT mapped (zero parameters in the spec — undecodable as-is, deferred):
+#   ATS_STATUS (1FFAA), LEVELING_JACK_STATUS (1FFEC), LEVELING_CONTROL_STATUS (1FFED)
+#   The ATS line voltages still come through ATS_AC_STATUS_1..4 below.
+# On the bus but absent from the spec entirely: CIRCULATION_PUMP_STATUS
+#   (add to specs/rvc_spec.yaml later if wanted).
+
+profile:
+  name: "Verona Coach"
+  manufacturer: "Verona"
+  model: "RV-C Coach"
+  year: 2024
+  multiplex: "AC-load/Spyder (read-only)"
+
+mqtt:
+  broker: "10.12.12.9"
+  port: 1883
+  username: "rvc"
+  password: "${MQTT_PASSWORD}"   # injected from /etc/rvc2hass/secret.env via config.py expandvars patch
+
+can:
+  interface: "socketcan"
+  channel: "can0"
+  bitrate: 250000
+
+# ============================== CONTROL ==============================
+# Write path: DC_DIMMER_COMMAND_2 (1FEDB), source 0x63. Instances are the
+# FireFly G12 output numbers (g12outputs.md). Every name is globally unique
+# (HA object_id = rvc_<slug>, no instance suffix → duplicate names collide).
+
+# Dimmable interior/exterior lights (G12 outputs 21-39, minus 32 blank).
+lights:
+  - instance: 21
+    name: "Sofa Sconce"
+    dimmable: true
+  - instance: 22
+    name: "Kitchen Overhead"
+    dimmable: true
+  - instance: 23
+    name: "Bedroom Ceiling"
+    dimmable: true
+  - instance: 24
+    name: "Slide Overhead"
+    dimmable: true
+  - instance: 25
+    name: "Bed Reading Light"
+    dimmable: true
+  - instance: 26
+    name: "Sink Rear Bath Ceiling"
+    dimmable: true
+  - instance: 27
+    name: "Living Room Ceiling"
+    dimmable: true
+  - instance: 28
+    name: "Bunk Bed Lights"
+    dimmable: true
+  - instance: 29
+    name: "Dinette Ceiling"
+    dimmable: true
+  - instance: 30
+    name: "Cargo Light"
+    dimmable: true
+  - instance: 31
+    name: "Porch Light"
+    dimmable: true
+  - instance: 33
+    name: "Bunk Accent Lights"
+    dimmable: true
+  - instance: 34
+    name: "Bunk Over Cab Lights"
+    dimmable: true
+  - instance: 35
+    name: "Mid Bath Ceiling"
+    dimmable: true
+  - instance: 36
+    name: "Mid Bath Vanity Lights"
+    dimmable: true
+  - instance: 37
+    name: "Rear Bath Vanity Lights"
+    dimmable: true
+  - instance: 38
+    name: "Floor Accent Lights"
+    dimmable: true
+  - instance: 39
+    name: "Awning Light"
+    dimmable: true
+
+# On/off loads driven on the same dimmer command (payload_on 2 / payload_off 3).
+# Generator start/stop are momentary pulses → payload_on 1 (per Thor profile);
+# HA toggling them ON fires the pulse, OFF sends the dimmer off.
+switches:
+  - instance: 1
+    name: "Tank Heater Black"
+    payload_on: 2
+    payload_off: 3
+  - instance: 2
+    name: "Tank Heater Grey"
+    payload_on: 2
+    payload_off: 3
+  - instance: 3
+    name: "Water Pump"          # reports dimmer brightness but is logically on/off
+    payload_on: 2
+    payload_off: 3
+  - instance: 40
+    name: "In Motion Satellite"
+    payload_on: 2
+    payload_off: 3
+  - instance: 19
+    name: "Generator Start"     # momentary pulse
+    payload_on: 1
+    payload_off: 3
+  - instance: 20
+    name: "Generator Stop"      # momentary pulse
+    payload_on: 1
+    payload_off: 3
+
+# Motorized covers: each is an extend + retract instance pair. OPEN extends,
+# CLOSE retracts, STOP halts. Deactivate uses off (cmd 3), never stop (cmd 21).
+covers:
+  - name: "Power Gear Slide"
+    extend_instance: 4
+    retract_instance: 6
+  - name: "Bunk Shade"
+    extend_instance: 5
+    retract_instance: 7
+  - name: "Rear Schwintek Slide"
+    extend_instance: 17
+    retract_instance: 18
+  - name: "Awning"
+    extend_instance: 43
+    retract_instance: 44
+
+# HVAC zones — driven over THERMOSTAT_COMMAND_1 (1FEF9), status from
+# THERMOSTAT_STATUS_1 (1FFE2), current temp from THERMOSTAT_AMBIENT_STATUS
+# (1FF9C). Zone→system mapping confirmed live 2026-06-15 via fan-on pulse:
+#   zone 0 = Front heat pump, zone 1 = Rear heat pump (both cool+heat+fan),
+#   zone 2 = Cargo (Aquahot hydronic heat only, NO fan).
+climates:
+  - instance: 0
+    name: "Front"
+    modes: ["off", "cool", "heat", "fan_only"]
+  - instance: 1
+    name: "Rear"
+    modes: ["off", "cool", "heat", "fan_only"]
+  - instance: 2
+    name: "Cargo"
+    modes: ["off", "heat"]
+    has_fan: false
+
+sensors:
+  # ----------------------------------------------------------------- Tanks
+  # TANK_STATUS (1FFB7): relative_level / resolution * 100 → percent.
+  # Instance meanings per RV-C convention (verify physically vs coach panel).
+  - dgn: TANK_STATUS
+    instance: 0
+    name: "Fresh Water Tank"
+    unit: "%"
+    device_class: null
+    value_template: "relative_level / resolution * 100"
+  - dgn: TANK_STATUS
+    instance: 1
+    name: "Black Waste Tank"
+    unit: "%"
+    value_template: "relative_level / resolution * 100"
+  - dgn: TANK_STATUS
+    instance: 2
+    name: "Gray Waste Tank"
+    unit: "%"
+    value_template: "relative_level / resolution * 100"
+  - dgn: TANK_STATUS
+    instance: 3
+    name: "Propane Tank"          # spec instance 3 = lpg; verify physically
+    unit: "%"
+    value_template: "relative_level / resolution * 100"
+
+  # ------------------------------------------------------- Ambient temps
+  # THERMOSTAT_AMBIENT_STATUS (1FF9C), field "ambient temp" (already °C).
+  - dgn: THERMOSTAT_AMBIENT_STATUS
+    instance: 0
+    name: "Zone 0 Temperature"
+    field: "ambient temp"
+    unit: "°C"
+    device_class: temperature
+  - dgn: THERMOSTAT_AMBIENT_STATUS
+    instance: 1
+    name: "Zone 1 Temperature"
+    field: "ambient temp"
+    unit: "°C"
+    device_class: temperature
+  - dgn: THERMOSTAT_AMBIENT_STATUS
+    instance: 2
+    name: "Zone 2 Temperature"
+    field: "ambient temp"
+    unit: "°C"
+    device_class: temperature
+
+  # --------------------------------------------------------- House battery
+  # DC_SOURCE_STATUS_1 (1FFFD) instance 1 = main house battery bank.
+  # (No SoC sensor: voltage_to_soc is a lead-acid table; this pack reads ~13.5V
+  #  with ~3V cells = LiFePO4, so that table would be wrong.)
+  - dgn: DC_SOURCE_STATUS_1
+    instance: 1
+    name: "House Battery Voltage"
+    field: "dc voltage"
+    unit: "V"
+    device_class: voltage
+  - dgn: DC_SOURCE_STATUS_1
+    instance: 1
+    name: "House Battery Current"
+    field: "dc current"
+    unit: "A"
+    device_class: current
+
+  # ------------------------------------------------------------- Inverter
+  # INVERTER_STATUS (1FFD4) i1 — text state via the decoder's "definition" key.
+  - dgn: INVERTER_STATUS
+    instance: 1
+    name: "Inverter Status"
+    field: "status definition"
+  # INVERTER_AC_STATUS_1 (1FFD7) i1 — AC output line metrics.
+  - dgn: INVERTER_AC_STATUS_1
+    instance: 1
+    name: "Inverter AC Voltage"
+    field: "rms voltage"
+    unit: "V"
+    device_class: voltage
+  - dgn: INVERTER_AC_STATUS_1
+    instance: 1
+    name: "Inverter AC Current"
+    field: "rms current"
+    unit: "A"
+    device_class: current
+  - dgn: INVERTER_AC_STATUS_1
+    instance: 1
+    name: "Inverter AC Frequency"
+    field: "frequency"
+    unit: "Hz"
+    device_class: frequency
+  # INVERTER_AC_STATUS_3 (1FFD5) i1 — real power.
+  - dgn: INVERTER_AC_STATUS_3
+    instance: 1
+    name: "Inverter Real Power"
+    field: "real power"
+    unit: "W"
+    device_class: power
+
+  # -------------------------------------------------------------- Charger
+  # CHARGER_STATUS (1FFC7) i1 and i3.
+  - dgn: CHARGER_STATUS
+    instance: 1
+    name: "Charger 1 Voltage"
+    field: "charge voltage"
+    unit: "V"
+    device_class: voltage
+  - dgn: CHARGER_STATUS
+    instance: 1
+    name: "Charger 1 Current"
+    field: "charge current"
+    unit: "A"
+    device_class: current
+  - dgn: CHARGER_STATUS
+    instance: 1
+    name: "Charger 1 State"
+    field: "operating state definition"
+  - dgn: CHARGER_STATUS
+    instance: 3
+    name: "Charger 3 Voltage"
+    field: "charge voltage"
+    unit: "V"
+    device_class: voltage
+  - dgn: CHARGER_STATUS
+    instance: 3
+    name: "Charger 3 Current"
+    field: "charge current"
+    unit: "A"
+    device_class: current
+  - dgn: CHARGER_STATUS
+    instance: 3
+    name: "Charger 3 State"
+    field: "operating state definition"
+  # CHARGER_AC_STATUS_1 (1FFCA) i1 — AC input line metrics.
+  - dgn: CHARGER_AC_STATUS_1
+    instance: 1
+    name: "Charger AC Voltage"
+    field: "rms voltage"
+    unit: "V"
+    device_class: voltage
+  - dgn: CHARGER_AC_STATUS_1
+    instance: 1
+    name: "Charger AC Current"
+    field: "rms current"
+    unit: "A"
+    device_class: current
+  - dgn: CHARGER_AC_STATUS_1
+    instance: 1
+    name: "Charger AC Frequency"
+    field: "frequency"
+    unit: "Hz"
+    device_class: frequency
+
+  # --------------------------------------- Automatic Transfer Switch (ATS)
+  # ATS_STATUS (1FFAA) itself has no spec parameters. The four ATS_AC_STATUS_*
+  # messages (all instance 1) are NOT four lines — they're four facets of the
+  # same AC point: _1 (1FFAD) rms metrics, _2 (1FFAC) peak metrics, _3 (1FFAB)
+  # real power, _4 (1FF85) fault flags. Map the genuinely useful fields.
+  - dgn: ATS_AC_STATUS_1
+    instance: 1
+    name: "ATS Voltage"
+    field: "rms voltage"
+    unit: "V"
+    device_class: voltage
+  - dgn: ATS_AC_STATUS_1
+    instance: 1
+    name: "ATS Current"
+    field: "rms current"
+    unit: "A"
+    device_class: current
+  - dgn: ATS_AC_STATUS_1
+    instance: 1
+    name: "ATS Frequency"
+    field: "frequency"
+    unit: "Hz"
+    device_class: frequency
+  - dgn: ATS_AC_STATUS_3
+    instance: 1
+    name: "ATS Real Power"
+    field: "real power"
+    unit: "W"
+    device_class: power
+
+  # ------------------------------------------------------------ Generator
+  # GENERATOR_STATUS_1 (1FFDC), no instance.
+  - dgn: GENERATOR_STATUS_1
+    name: "Generator Status"
+    field: "status definition"
+  - dgn: GENERATOR_STATUS_1
+    name: "Generator Runtime"
+    field: "engine run time"
+    unit: "h"
+    value_template: "value / 60"
+  - dgn: GENERATOR_STATUS_1
+    name: "Generator Load"
+    field: "engine load"
+    unit: "%"
+
+  # ------------------------------------------------------- Air conditioners
+  # AIR_CONDITIONER_STATUS (1FFE1) i1, i2 (instance 81 looks spurious — skipped).
+  - dgn: AIR_CONDITIONER_STATUS
+    instance: 1
+    name: "A/C 1 Mode"
+    field: "operating mode definition"
+  - dgn: AIR_CONDITIONER_STATUS
+    instance: 1
+    name: "A/C 1 Fan Speed"
+    field: "fan speed"
+    unit: "%"
+  - dgn: AIR_CONDITIONER_STATUS
+    instance: 1
+    name: "A/C 1 Output Level"
+    field: "air conditioning output level"
+    unit: "%"
+  - dgn: AIR_CONDITIONER_STATUS
+    instance: 2
+    name: "A/C 2 Mode"
+    field: "operating mode definition"
+  - dgn: AIR_CONDITIONER_STATUS
+    instance: 2
+    name: "A/C 2 Fan Speed"
+    field: "fan speed"
+    unit: "%"
+  - dgn: AIR_CONDITIONER_STATUS
+    instance: 2
+    name: "A/C 2 Output Level"
+    field: "air conditioning output level"
+    unit: "%"
+
+  # ---------------------------------------------------------- AC load groups
+  # AC_LOAD_STATUS (1FFBF). operating status is a percent load. Only instances
+  # 208 and 211 broadcast steadily (214 was seen once during discovery but not
+  # in sustained captures, so it's omitted to avoid a permanently-unavailable
+  # entity). Names are placeholders — identify each load group and rename.
+  - dgn: AC_LOAD_STATUS
+    instance: 208
+    name: "AC Load 208"
+    field: "operating status"
+    unit: "%"
+  - dgn: AC_LOAD_STATUS
+    instance: 211
+    name: "AC Load 211"
+    field: "operating status"
+    unit: "%"
+
+  # ----------------------------------------------------------- Water heater
+  # WATERHEATER_STATUS (1FFF7) i1.
+  - dgn: WATERHEATER_STATUS
+    instance: 1
+    name: "Water Heater Temperature"
+    field: "water temperature"
+    unit: "°C"
+    device_class: temperature
+  - dgn: WATERHEATER_STATUS
+    instance: 1
+    name: "Water Heater Mode"
+    field: "operating modes definition"
+
+  # ----------------------------------------------------- Thermostat setpoints
+  # THERMOSTAT_STATUS_1 (1FFE2) — setpoints + fan speed for the active zones.
+  - dgn: THERMOSTAT_STATUS_1
+    instance: 1
+    name: "Zone 1 Cool Setpoint"
+    field: "setpoint temp cool"
+    unit: "°C"
+    device_class: temperature
+  - dgn: THERMOSTAT_STATUS_1
+    instance: 1
+    name: "Zone 1 Fan Speed"
+    field: "fan speed"
+    unit: "%"
+  - dgn: THERMOSTAT_STATUS_1
+    instance: 2
+    name: "Zone 2 Cool Setpoint"
+    field: "setpoint temp cool"
+    unit: "°C"
+    device_class: temperature
+
+binary_sensors:
+  # Generator running (status == 3 "running").
+  - dgn: GENERATOR_STATUS_1
+    name: "Generator Running"
+    field: "status"
+    on_value: 3
+  # Water heater fault flags. These are 2-bit fields: the decoder emits a 2-char
+  # bit string — "00" = normal, "01" = fault, "11" = no-data/unsupported. So the
+  # fault match is on_value "01" (a literal "11" must read OFF, not as a fault).
+  - dgn: WATERHEATER_STATUS
+    instance: 1
+    name: "Water Heater Ignition Failure"
+    field: "failure to ignite status"
+    on_value: "01"

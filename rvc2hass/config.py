@@ -8,6 +8,7 @@ parsing.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -174,7 +175,7 @@ def load_profile(path: Path) -> Profile:
         broker=mqtt_raw.get("broker", "localhost"),
         port=mqtt_raw.get("port", 1883),
         username=mqtt_raw.get("username"),
-        password=mqtt_raw.get("password"),
+        password=(os.path.expandvars(mqtt_raw["password"]) if mqtt_raw.get("password") else None),
     )
 
     # CAN config
