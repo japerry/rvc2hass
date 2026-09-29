@@ -70,6 +70,20 @@ class CoverEntity:
 
 
 @dataclass
+class WaterHeaterSwitchEntity:
+    """A virtual on/off switch that maps to a WATERHEATER_COMMAND operating mode.
+
+    When turned ON, mode_on is sent.  When turned OFF, the complementary mode
+    is sent (electric-off → combustion if gas is on, gas-off → electric if
+    electric is on, else off).  The entity_manager tracks last-known mode so
+    the handler can compute the correct transition.
+    """
+    instance: int
+    name: str
+    mode_on: int   # operating mode byte when this switch is ON (1=combustion, 2=electric)
+
+
+@dataclass
 class SensorEntity:
     """A sensor entity from the profile."""
     dgn: str
@@ -132,6 +146,7 @@ class Profile:
     sensors: list[SensorEntity] = field(default_factory=list)
     binary_sensors: list[BinarySensorEntity] = field(default_factory=list)
     climates: list[ClimateEntity] = field(default_factory=list)
+    water_heater_switches: list[WaterHeaterSwitchEntity] = field(default_factory=list)
 
 
 def load_profile(path: Path) -> Profile:
@@ -255,6 +270,15 @@ def load_profile(path: Path) -> Profile:
         for cl in raw.get("climates", [])
     ]
 
+    water_heater_switches = [
+        WaterHeaterSwitchEntity(
+            instance=wh["instance"],
+            name=wh["name"],
+            mode_on=wh["mode_on"],
+        )
+        for wh in raw.get("water_heater_switches", [])
+    ]
+
     return Profile(
         info=info,
         mqtt=mqtt,
@@ -265,6 +289,7 @@ def load_profile(path: Path) -> Profile:
         sensors=sensors,
         binary_sensors=binary_sensors,
         climates=climates,
+        water_heater_switches=water_heater_switches,
     )
 
 

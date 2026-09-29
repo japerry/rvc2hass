@@ -12,6 +12,7 @@ from typing import Any
 
 from .config import Profile
 from .entities.climate import FAN_TO_HA, MODE_TO_HA
+from .entities.water_heater import MODE_COMBUSTION, MODE_ELECTRIC, MODE_GAS_ELECTRIC
 from .mqtt_client import STATE_PREFIX, slugify
 
 log = logging.getLogger(__name__)
@@ -50,6 +51,7 @@ class EntityManager:
         self.publish = publish_fn
         self._suppressed_lights: set[int] = set()
         self._suppressed_covers: set[str] = set()
+        self._suppressed_wh: set[int] = set()
         self._build_lookup()
 
     def _build_lookup(self):
@@ -58,6 +60,14 @@ class EntityManager:
         self._lights = {lt.instance: lt for lt in self.profile.lights}
         # Switch instances → SwitchEntity
         self._switches = {sw.instance: sw for sw in self.profile.switches}
+        # Water heater switches grouped by instance
+        self._wh_switches: dict[int, list] = {}
+        for wh in self.profile.water_heater_switches:
+            self._wh_switches.setdefault(wh.instance, []).append(wh)
+        # Last-known water heater operating mode per instance (seeded to 0=off)
+        self._wh_mode: dict[int, int] = {
+            wh.instance: 0 for wh in self.profile.water_heater_switches
+        }
         # Cover instances → (CoverEntity, "extend"|"retract")
         self._cover_instances: dict[int, tuple] = {}
         for cv in self.profile.covers:
@@ -101,6 +111,14 @@ class EntityManager:
         """Store the full state tuple for a zone (after a command is sent)."""
         self._climate_state[instance] = dict(state)
 
+    def get_waterheater_mode(self, instance: int) -> int:
+        """Return the last-known WATERHEATER operating mode byte for an instance."""
+        return self._wh_mode.get(instance, 0)
+
+    def set_waterheater_mode(self, instance: int, mode: int):
+        """Store the operating mode byte after a command is sent."""
+        self._wh_mode[instance] = mode
+
     def suppress_light(self, instance: int):
         """Suppress incoming CAN status updates for a light during a ramp."""
         self._suppressed_lights.add(instance)
@@ -117,6 +135,14 @@ class EntityManager:
         """Resume processing incoming CAN status for a cover."""
         self._suppressed_covers.discard(slug)
 
+    def suppress_waterheater(self, instance: int):
+        """Suppress incoming WATERHEATER_STATUS updates while a command settles."""
+        self._suppressed_wh.add(instance)
+
+    def unsuppress_waterheater(self, instance: int):
+        """Resume processing incoming WATERHEATER_STATUS updates."""
+        self._suppressed_wh.discard(instance)
+
     def process_decoded(self, decoded: dict[str, Any]):
         """Process a decoded RV-C message and publish state updates.
 
@@ -129,6 +155,11 @@ class EntityManager:
         # Route DC_DIMMER_STATUS_3 to lights, switches, covers, and binary sensors
         if dgn_name == "DC_DIMMER_STATUS_3" and instance is not None:
             self._handle_dimmer_status(instance, decoded)
+
+        # Route WATERHEATER_STATUS to water heater switch states (skip if suppressed)
+        if dgn_name == "WATERHEATER_STATUS" and instance in self._wh_switches \
+                and instance not in self._suppressed_wh:
+            self._handle_waterheater_status(instance, decoded)
 
         # Route thermostat status to climate entities
         if dgn_name == "THERMOSTAT_STATUS_1" and instance in self._climates:
@@ -212,6 +243,24 @@ class EntityManager:
             if state != cs["last_state"]:
                 cs["last_state"] = state
                 self.publish(f"{STATE_PREFIX}/cover/{slug}/state", state)
+
+    def _handle_waterheater_status(self, instance: int, decoded: dict):
+        """Handle WATERHEATER_STATUS → water heater switch ON/OFF states."""
+        mode_raw = decoded.get("operating modes")
+        if mode_raw is None:
+            return
+        try:
+            mode = int(mode_raw)
+        except (ValueError, TypeError):
+            return
+
+        self._wh_mode[instance] = mode
+        for wh in self._wh_switches.get(instance, []):
+            is_on = mode in (wh.mode_on, MODE_GAS_ELECTRIC)
+            self.publish(
+                f"{STATE_PREFIX}/water_heater_switch/{instance}/{wh.mode_on}/state",
+                "ON" if is_on else "OFF",
+            )
 
     def _handle_thermostat_status(self, instance: int, decoded: dict):
         """Handle THERMOSTAT_STATUS_1 → climate mode/target/fan state.

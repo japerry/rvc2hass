@@ -25,6 +25,7 @@ from .config import (
     Profile,
     SensorEntity,
     SwitchEntity,
+    WaterHeaterSwitchEntity,
 )
 
 log = logging.getLogger(__name__)
@@ -169,10 +170,13 @@ class MQTTManager:
             self._publish_binary_sensor_discovery(bs, device)
         for climate in self.profile.climates:
             self._publish_climate_discovery(climate, device)
+        for wh in self.profile.water_heater_switches:
+            self._publish_water_heater_switch_discovery(wh, device)
 
         total = (len(self.profile.lights) + len(self.profile.switches) +
                  len(self.profile.covers) + len(self.profile.sensors) +
-                 len(self.profile.binary_sensors) + len(self.profile.climates))
+                 len(self.profile.binary_sensors) + len(self.profile.climates) +
+                 len(self.profile.water_heater_switches))
         log.info("Published %d discovery configs", total)
 
     def _publish_light_discovery(self, light: LightEntity, device: dict):
@@ -283,6 +287,25 @@ class MQTTManager:
             "payload_not_available": "offline",
         }
         topic = f"{DISCOVERY_PREFIX}/binary_sensor/rvc_{slug}/config"
+        self.publish(topic, json.dumps(config), retain=True)
+
+    def _publish_water_heater_switch_discovery(self, wh: WaterHeaterSwitchEntity, device: dict):
+        slug = slugify(wh.name)
+        unique_id = f"rvc_wh_switch_{slug}_{wh.instance}_{wh.mode_on}"
+        config = {
+            "name": wh.name,
+            "unique_id": unique_id,
+            "object_id": f"rvc_{slug}",
+            "command_topic": f"{STATE_PREFIX}/water_heater_switch/{wh.instance}/{wh.mode_on}/set",
+            "state_topic": f"{STATE_PREFIX}/water_heater_switch/{wh.instance}/{wh.mode_on}/state",
+            "payload_on": "ON",
+            "payload_off": "OFF",
+            "device": device,
+            "availability_topic": AVAILABILITY_TOPIC,
+            "payload_available": "online",
+            "payload_not_available": "offline",
+        }
+        topic = f"{DISCOVERY_PREFIX}/switch/rvc_{slug}/config"
         self.publish(topic, json.dumps(config), retain=True)
 
     def _publish_climate_discovery(self, climate: ClimateEntity, device: dict):
@@ -402,5 +425,23 @@ def generate_discovery_configs(profile: Profile) -> list[tuple[str, dict]]:
 
     for climate in profile.climates:
         configs.append(build_climate_config(climate, device))
+
+    for wh in profile.water_heater_switches:
+        slug = slugify(wh.name)
+        unique_id = f"rvc_wh_switch_{slug}_{wh.instance}_{wh.mode_on}"
+        config = {
+            "name": wh.name,
+            "unique_id": unique_id,
+            "object_id": f"rvc_{slug}",
+            "command_topic": f"{STATE_PREFIX}/water_heater_switch/{wh.instance}/{wh.mode_on}/set",
+            "state_topic": f"{STATE_PREFIX}/water_heater_switch/{wh.instance}/{wh.mode_on}/state",
+            "payload_on": "ON",
+            "payload_off": "OFF",
+            "device": device,
+            "availability_topic": AVAILABILITY_TOPIC,
+            "payload_available": "online",
+            "payload_not_available": "offline",
+        }
+        configs.append((f"{DISCOVERY_PREFIX}/switch/rvc_{slug}/config", config))
 
     return configs

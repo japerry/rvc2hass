@@ -371,7 +371,11 @@ sensors:
     unit: "%"
 
   # ------------------------------------------------------- Air conditioners
-  # AIR_CONDITIONER_STATUS (1FFE1) i1, i2 (instance 81 looks spurious — skipped).
+  # AIR_CONDITIONER_STATUS (1FFE1) i1, i2.
+  # NOTE: instance 81 is NOT spurious — it's the MaxxFan roof vent (source 0xCF,
+  # "Spyder Controls*MaxxFan Controller 8v1d"). Spyder reuses this DGN slot with
+  # its own non-standard encoding (values run 0–200, not 0–100%), so it's mapped
+  # separately below as best-effort raw sensors. See the "Roof Fan" block.
   - dgn: AIR_CONDITIONER_STATUS
     instance: 1
     name: "A/C 1 Mode"
@@ -464,3 +468,16 @@ binary_sensors:
     name: "Water Heater Ignition Failure"
     field: "failure to ignite status"
     on_value: "01"
+
+# --------------------------------------------------------- Water heater control
+# WATERHEATER_COMMAND (1FFF6, alias 1FFF7): byte 0 = instance, byte 1 = mode.
+# mode_on values: 1=combustion (gas), 2=electric.
+# Turning both on simultaneously uses mode 3 (gas+electric); the entity_manager
+# handles the merge/split logic automatically.
+water_heater_switches:
+  - instance: 1
+    name: "Water Heater Gas"
+    mode_on: 1
+  - instance: 1
+    name: "Water Heater Electric"
+    mode_on: 2

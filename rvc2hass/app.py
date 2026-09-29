@@ -22,6 +22,10 @@ from .config import Profile
 from .entity_manager import EntityManager
 from .entities.light import build_brightness_ramp, build_brightness_stop, build_off_command, build_on_command
 from .entities.switch import build_switch_on, build_switch_off
+from .entities.water_heater import (
+    build_waterheater_commands,
+    MODE_OFF, MODE_COMBUSTION, MODE_ELECTRIC, MODE_GAS_ELECTRIC,
+)
 from .entities.cover import (
     build_cover_close_activate,
     build_cover_close_deactivate,
@@ -322,4 +326,83 @@ def _setup_commands(profile, mqtt, can_reader, entity_mgr):
         mqtt.subscribe_command(
             f"{STATE_PREFIX}/climate/{inst}/fan_mode/set",
             make_climate_fan_handler(climate),
+        )
+
+    # Water heater switch commands.
+    # The Aquahot responds to DGN 0x1FED9 (source 0xFD) — a Firefly virtual
+    # register write that updates the 1Hz 1FE98 heartbeat Firefly sends to the
+    # Aquahot.  Register 0xBE = gas, 0xBF = electric; value 0x01 = ON, 0x00 = OFF.
+    # A single frame per element is sufficient; no repeating heartbeat needed.
+    _wh_suppress_timers: dict[int, threading.Timer] = {}
+    WH_SUPPRESS_SECS = 8.0
+
+    def _publish_wh_states(inst, mode):
+        for sw in profile.water_heater_switches:
+            if sw.instance != inst:
+                continue
+            is_on = mode in (sw.mode_on, MODE_GAS_ELECTRIC)
+            mqtt.publish(
+                f"{STATE_PREFIX}/water_heater_switch/{inst}/{sw.mode_on}/state",
+                "ON" if is_on else "OFF",
+            )
+
+    def _cancel_wh_suppress(inst: int):
+        t = _wh_suppress_timers.pop(inst, None)
+        if t is not None:
+            t.cancel()
+        entity_mgr.unsuppress_waterheater(inst)
+
+    for wh in profile.water_heater_switches:
+        def make_wh_handler(wh_sw):
+            def handler(topic, payload):
+                inst = wh_sw.instance
+                mode_on = wh_sw.mode_on
+                current = entity_mgr.get_waterheater_mode(inst)
+
+                if payload == "ON":
+                    if mode_on == MODE_COMBUSTION and current == MODE_ELECTRIC:
+                        new_mode = MODE_GAS_ELECTRIC
+                    elif mode_on == MODE_ELECTRIC and current == MODE_COMBUSTION:
+                        new_mode = MODE_GAS_ELECTRIC
+                    else:
+                        new_mode = mode_on
+                elif payload == "OFF":
+                    if mode_on == MODE_COMBUSTION:
+                        if current == MODE_GAS_ELECTRIC:
+                            new_mode = MODE_ELECTRIC
+                        elif current == MODE_COMBUSTION:
+                            new_mode = MODE_OFF
+                        else:
+                            new_mode = current
+                    else:  # MODE_ELECTRIC
+                        if current == MODE_GAS_ELECTRIC:
+                            new_mode = MODE_COMBUSTION
+                        elif current == MODE_ELECTRIC:
+                            new_mode = MODE_OFF
+                        else:
+                            new_mode = current
+                else:
+                    return
+
+                entity_mgr.set_waterheater_mode(inst, new_mode)
+                send_frames(build_waterheater_commands(new_mode))
+
+                # Suppress incoming WATERHEATER_STATUS briefly so the
+                # optimistic state isn't overwritten before Firefly responds.
+                _cancel_wh_suppress(inst)
+                entity_mgr.suppress_waterheater(inst)
+                _publish_wh_states(inst, new_mode)
+
+                def unsuppress(i=inst):
+                    _wh_suppress_timers.pop(i, None)
+                    entity_mgr.unsuppress_waterheater(i)
+                t = threading.Timer(WH_SUPPRESS_SECS, unsuppress)
+                _wh_suppress_timers[inst] = t
+                t.start()
+
+            return handler
+
+        mqtt.subscribe_command(
+            f"{STATE_PREFIX}/water_heater_switch/{wh.instance}/{wh.mode_on}/set",
+            make_wh_handler(wh),
         )
